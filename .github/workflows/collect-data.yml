@@ -1,0 +1,35 @@
+# Downloads fresh data and commits it to the branch it runs on. Takes over an hour because of
+# Hyperliquid's rate limit. Runs on demand, or when the sampling settings change on a branch.
+name: Collect data
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths: [data/collection.json]
+
+permissions:
+  contents: write
+
+concurrency: collect-data
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -e .
+      - run: hlsentiment-collect
+      - name: Commit the data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data
+          git diff --cached --quiet && exit 0
+          git commit -m "Update collected data"
+          git pull --rebase
+          git push

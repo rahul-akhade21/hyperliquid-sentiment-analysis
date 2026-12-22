@@ -1,0 +1,9 @@
+# Output of `--synthetic` runs must never be mistaken for results
+results/synthetic/
+
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.venv/

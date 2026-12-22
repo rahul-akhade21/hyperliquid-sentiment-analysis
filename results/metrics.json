@@ -1,0 +1,47 @@
+{
+  "synthetic": false,
+  "sample": {
+    "orders": 110502,
+    "accounts": 195,
+    "days": 365,
+    "start": "2025-12-22",
+    "end": "2026-12-21",
+    "median_traders_per_day": 20.0,
+    "gross_pnl": -986800.8811000006,
+    "fees": 1013588.4442000001,
+    "closing_win_rate": 0.5594041130100545
+  },
+  "data_quality": {
+    "raw_rows": 110516,
+    "dropped_unparseable": 0,
+    "dropped_zero_size": 14,
+    "dropped_no_sentiment_or_price": 0
+  },
+  "tests": {
+    "days": 365,
+    "median_trader_spearman": -0.02543617805876945,
+    "median_trader_p": 0.9013698630136986,
+    "median_trader_given_btc_spearman": -0.0296335581910003,
+    "median_trader_given_btc_p": 0.863013698630137,
+    "pooled_spearman": -0.03834222096717204,
+    "pooled_p": 0.5972602739726027,
+    "paired_accounts": 72,
+    "accounts_better_in_fear": 28,
+    "paired_median_gap_bps": -26.508231104655394,
+    "paired_shift_p": 0.06301369863013699,
+    "paired_wilcoxon_p": 0.003852146897895271,
+    "naive_order_spearman": -0.0021408107716875294,
+    "naive_order_p": 0.4766891676099466
+  },
+  "accounts": {
+    "profitable": 52,
+    "top_3_net_pnl": 2240242.6835,
+    "total_net_pnl": -2000389.3252999997
+  },
+  "backtest": {
+    "cost_bps": 4.5,
+    "days": 1318,
+    "start": "2023-05-14",
+    "end": "2026-12-21"
+  }
+}
