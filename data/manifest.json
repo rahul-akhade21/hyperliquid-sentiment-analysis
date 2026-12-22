@@ -1,0 +1,17 @@
+{
+  "period_start": "2025-12-22",
+  "period_end": "2026-12-21",
+  "seed": 2026,
+  "wallets_listed": 48408,
+  "wallets_sampled": 400,
+  "wallets": {
+    "no_perp_trades_in_period": 135,
+    "excluded_history_limit": 70,
+    "included": 195
+  },
+  "fills": {
+    "spot_or_other_fills": 44528,
+    "perp_fills": 559182
+  },
+  "orders": 110516
+}
