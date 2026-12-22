@@ -24,5 +24,6 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: ruff check .
       - run: pytest
-      - name: Run the notebook on synthetic data
+      - name: Run the notebook on the committed data
+        if: hashFiles('data/manifest.json') != ''
         run: jupyter nbconvert --to notebook --execute analysis.ipynb --output-dir "$RUNNER_TEMP"

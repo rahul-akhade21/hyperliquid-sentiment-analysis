@@ -1,29 +1,30 @@
 # Data
 
-Put these two files in `data/raw/`. They are git-ignored because the trade file is large and
-contains third-party wallet addresses.
+Everything here is downloaded by `hlsentiment-collect` from public APIs, using the settings in
+`collection.json`.
 
-### `historical_data.csv`: Hyperliquid fills (211,224 rows in the original run)
+| File | Contents | Source |
+|---|---|---|
+| `orders.csv.gz` | Perpetual-futures orders: account, UTC time, coin, direction, notional, realised PnL, fee | Hyperliquid API |
+| `sentiment.csv` | Daily Fear & Greed value (0 to 100) and label | [alternative.me](https://alternative.me/crypto/fear-and-greed-index/) |
+| `btc_daily.csv` | Daily BTC close and that day's summed funding rate | Hyperliquid API |
+| `manifest.json` | Period, sample sizes and every exclusion | This project |
 
-| Column | Use |
-|---|---|
-| `Account` | Trader wallet |
-| `Coin` | Market symbol. `BTC` supplies the backtest's price series |
-| `Execution Price`, `Size USD` | Fill price and notional |
-| `Direction` | `Open Long`, `Close Short`, `Buy`, ... Separates opening from closing fills |
-| `Closed PnL`, `Fee` | Realised PnL and fee |
-| `Timestamp IST` | `DD-MM-YYYY HH:MM`, Indian Standard Time |
+## How wallets were chosen
 
-The remaining columns are ignored.
+1. List every address in Hyperliquid's leaderboard file, including accounts that are now empty.
+2. Draw a seeded random sample. Profit, size and recent activity play no part.
+3. Drop wallets with 10,000 or more fills since the period began. The API keeps only the latest
+   10,000, so their year would be incomplete. This removes the most active traders.
+4. Keep the wallets that traded perpetuals during the period.
 
-### `fear_greed_index.csv`: Crypto Fear & Greed Index (2,644 rows in the original run)
+Partial fills of the same order are combined, and spot trades are left out. Wallet addresses are
+replaced with labels such as `trader_001`.
 
-| Column | Use |
-|---|---|
-| `date` | `YYYY-MM-DD`, treated as a UTC day |
-| `value` | 0 (extreme fear) to 100 (extreme greed) |
-| `classification` | `Extreme Fear`, `Fear`, `Neutral`, `Greed`, `Extreme Greed` |
+`closed_pnl` excludes fees: in raw fills it equals size times the difference between the exit
+price and the average entry price.
 
-The index is published by [alternative.me](https://alternative.me/crypto/fear-and-greed-index/).
+## Refreshing
 
-No data to hand? `hlsentiment --synthetic` generates random data in the same format.
+Run `hlsentiment-collect`, or start the "Collect data" workflow on GitHub. It takes over an hour
+because of Hyperliquid's rate limit. A later run covers a later period, so its numbers will differ.

@@ -37,7 +37,7 @@ STYLE = {
 
 
 def regime_performance(intervals: pd.DataFrame, by_regime: pd.DataFrame) -> Figure:
-    """Return on volume with intervals, beside the win rate of closing fills."""
+    """Return on volume with intervals, beside the win rate of closing orders."""
     with plt.rc_context(STYLE):
         fig, (left, right) = plt.subplots(1, 2, figsize=(12, 4.6), layout="constrained")
         shown = intervals.reindex(REGIMES).dropna()
@@ -55,23 +55,23 @@ def regime_performance(intervals: pd.DataFrame, by_regime: pd.DataFrame) -> Figu
         bars = right.bar(rates.index, rates, width=0.45, color=BLUE)
         right.bar_label(bars, fmt="%.0f%%", padding=3, color=INK)
         right.set_ylim(0, 100)
-        right.set_ylabel("Closing fills in profit (%)")
-        right.set_title("Win rate on closing fills")
+        right.set_ylabel("Closing orders in profit (%)")
+        right.set_title("Win rate on closing orders")
         right.grid(axis="y")
         return fig
 
 
 def daily_scatter(daily: pd.DataFrame, rho: float, p_value: float) -> Figure:
-    """Each trading day's index value against its return on volume."""
+    """Each trading day's index value against the median trader's return."""
     with plt.rc_context(STYLE):
         fig, ax = plt.subplots(figsize=(9, 4.8), layout="constrained")
-        ax.scatter(daily["value"], daily["net_bps"], s=36, color=BLUE, alpha=0.55, lw=0)
+        ax.scatter(daily["value"], daily["median_trader_bps"], s=36, color=BLUE, alpha=0.55, lw=0)
         ax.axhline(0, color=MUTED, lw=1)
         ax.set_yscale("symlog", linthresh=10)
         ax.yaxis.set_major_formatter("{x:,.0f}")
         ax.set_xlim(0, 100)
         ax.set_xlabel("Fear & Greed Index (0 = extreme fear, 100 = extreme greed)")
-        ax.set_ylabel("Net PnL / volume (bps, log scale beyond ±10)")
+        ax.set_ylabel("Median trader's net PnL / volume\n(bps, log scale beyond ±10)")
         ax.set_title(
             f"Each dot is one day: Spearman {rho:+.2f}, p = {p_value:.3f}, n = {len(daily)}"
         )
@@ -79,13 +79,13 @@ def daily_scatter(daily: pd.DataFrame, rho: float, p_value: float) -> Figure:
         return fig
 
 
-def segment_heatmaps(fills: pd.DataFrame) -> Figure:
+def segment_heatmaps(orders: pd.DataFrame) -> Figure:
     """Return on volume by regime within each segment."""
     segments = {
-        "session": "Session (UTC hours)", "size_tier": "Fill size", "account_type": "Account type",
+        "session": "Session (UTC hours)", "size_tier": "Order size", "account_type": "Account type",
     }
     tables = {
-        title: summarise(fills, [column, "regime"])["net_bps"].unstack().reindex(columns=REGIMES)
+        title: summarise(orders, [column, "regime"])["net_bps"].unstack().reindex(columns=REGIMES)
         for column, title in segments.items()
     }
     values = np.concatenate([table.to_numpy(float).ravel() for table in tables.values()])
@@ -119,14 +119,16 @@ def account_pnl(concentration: pd.DataFrame) -> Figure:
         pnl = concentration["net_pnl"] / 1e3
         ax.bar(np.arange(1, len(pnl) + 1), pnl, width=0.7, color=BLUE)
         ax.axhline(0, color=MUTED, lw=1)
+        ax.set_yscale("symlog", linthresh=1)
+        ax.yaxis.set_major_formatter("{x:,.0f}")
         ax.set_xlabel("Account, ranked by net PnL")
-        ax.set_ylabel("Net PnL ($ thousand)")
+        ax.set_ylabel("Net PnL ($ thousand, log scale beyond ±1)")
         ax.set_title("Net PnL per account")
         ax.grid(axis="y")
         return fig
 
 
-def equity_curves(equity: pd.DataFrame, coin: str) -> Figure:
+def equity_curves(equity: pd.DataFrame) -> Figure:
     """Growth of $1 under each rule."""
     colours = {
         "Buy and hold": MUTED, "Contrarian long/short": BLUE,
@@ -139,7 +141,7 @@ def equity_curves(equity: pd.DataFrame, coin: str) -> Figure:
                     label=f"{name} (${series.iloc[-1]:.2f})")
         ax.axhline(1, color=GRID, lw=1)
         ax.set_ylabel("Value of $1")
-        ax.set_title(f"{coin} sentiment rules after trading costs")
+        ax.set_title("BTC sentiment rules, after trading costs and funding")
         ax.legend(frameon=False, labelcolor=INK)
         ax.grid(axis="y")
         return fig

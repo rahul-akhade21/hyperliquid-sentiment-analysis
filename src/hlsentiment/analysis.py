@@ -1,7 +1,7 @@
 """Performance summaries and hypothesis tests.
 
 The index has one value per day, so a day (not a fill) is the unit of observation. Testing
-211k fills as if they were independent makes any difference look significant.
+thousands of orders as if they were independent makes any difference look significant.
 """
 
 from __future__ import annotations
@@ -14,35 +14,47 @@ FEAR = ["Extreme Fear", "Fear"]
 GREED = ["Greed", "Extreme Greed"]
 
 
-def summarise(fills: pd.DataFrame, by: str | list[str]) -> pd.DataFrame:
+def summarise(orders: pd.DataFrame, by: str | list[str]) -> pd.DataFrame:
     """PnL, win rate and return on volume for each group."""
-    grouped = fills.groupby(by, observed=True)
+    grouped = orders.groupby(by, observed=True)
     table = pd.DataFrame(
         {
             "days": grouped["date"].nunique(),
-            "fills": grouped.size(),
-            "closing_fills": grouped["is_close"].sum(),
+            "orders": grouped.size(),
+            "closing_orders": grouped["is_close"].sum(),
             "gross_pnl": grouped["closed_pnl"].sum(),
             "net_pnl": grouped["net_pnl"].sum(),
             "volume": grouped["size_usd"].sum(),
         }
     )
-    closes = table["closing_fills"].where(table["closing_fills"] > 0)
+    closes = table["closing_orders"].where(table["closing_orders"] > 0)
     table["win_rate"] = grouped["is_win"].sum() / closes
     table["net_bps"] = 1e4 * table["net_pnl"] / table["volume"]
     return table
 
 
-def daily_performance(fills: pd.DataFrame) -> pd.DataFrame:
-    """One row per trading day: sentiment plus the pooled return on volume, in basis points."""
-    daily = fills.groupby("date").agg(
+def daily_performance(orders: pd.DataFrame) -> pd.DataFrame:
+    """One row per trading day: sentiment, BTC's move and two views of performance.
+
+    `median_trader_bps` is the median net return on volume among traders who closed something
+    that day, so every trader counts equally. `net_bps` pools all volume, so large ones dominate.
+    """
+    daily = orders.groupby("date").agg(
         value=("value", "first"),
         regime=("regime", "first"),
+        btc_return=("btc_return", "first"),
         net_pnl=("net_pnl", "sum"),
         volume=("size_usd", "sum"),
     )
     daily["net_bps"] = 1e4 * daily["net_pnl"] / daily["volume"]
-    return daily
+    trader_days = orders.groupby(["date", "account"]).agg(
+        pnl=("net_pnl", "sum"), volume=("size_usd", "sum"), closed=("is_close", "any")
+    )
+    trader_days = trader_days[trader_days["closed"]]
+    by_day = (1e4 * trader_days["pnl"] / trader_days["volume"]).groupby("date")
+    daily["median_trader_bps"] = by_day.median()
+    daily["traders"] = by_day.size()
+    return daily.dropna(subset="median_trader_bps")
 
 
 def regime_intervals(
@@ -77,39 +89,48 @@ def _circular_shift_p(observed: float, statistic, n: int) -> float:
     return float((1 + np.sum(np.abs(null) >= abs(observed) - 1e-12)) / (1 + len(null)))
 
 
-def sentiment_tests(fills: pd.DataFrame, min_days_per_side: int = 5) -> dict[str, float]:
+def _without(ranks: np.ndarray, control: np.ndarray) -> np.ndarray:
+    """The part of `ranks` that a straight line in `control` does not explain."""
+    slope, intercept = np.polyfit(control, ranks, 1)
+    return ranks - (slope * control + intercept)
+
+
+def _shift_correlation(value: np.ndarray, outcome: np.ndarray) -> tuple[float, float]:
+    def correlation(shift: int) -> float:
+        return float(np.corrcoef(np.roll(value, shift), outcome)[0, 1])
+
+    observed = correlation(0)
+    return observed, _circular_shift_p(observed, correlation, len(value))
+
+
+def sentiment_tests(orders: pd.DataFrame, min_days_per_side: int = 5) -> dict[str, float]:
     """Test the link between sentiment and performance per day and per account.
 
-    The fill-level p-value is reported only to show how misleading it is.
+    The primary test is `median_trader_spearman`; the others are checks on it. The order-level
+    p-value is reported only to show how misleading it is.
     """
-    daily = daily_performance(fills)
-    value, bps = daily["value"].to_numpy(float), daily["net_bps"].to_numpy(float)
-
-    value_rank, bps_rank = stats.rankdata(value), stats.rankdata(bps)
-
-    def rank_correlation(shift: int) -> float:
-        return float(np.corrcoef(np.roll(value_rank, shift), bps_rank)[0, 1])
-
-    fear, greed = daily["regime"].isin(FEAR).to_numpy(), daily["regime"].isin(GREED).to_numpy()
-
-    def median_gap(shift: int) -> float:
-        return float(np.median(bps[np.roll(fear, shift)]) - np.median(bps[np.roll(greed, shift)]))
+    daily = daily_performance(orders)
+    if len(daily) < 10 or daily["value"].nunique() < 2 or daily["median_trader_bps"].nunique() < 2:
+        raise ValueError("Need at least 10 varied trading days to test for a relationship.")
+    value = stats.rankdata(daily["value"])
+    median_trader = stats.rankdata(daily["median_trader_bps"])
+    btc = stats.rankdata(daily["btc_return"])
 
     results: dict[str, float] = {"days": len(daily)}
-    if len(daily) < 10 or np.ptp(value) == 0 or np.ptp(bps) == 0:
-        raise ValueError("Need at least 10 varied trading days to test for a relationship.")
-    results["daily_spearman"] = rank_correlation(0)
-    results["daily_spearman_p"] = _circular_shift_p(
-        results["daily_spearman"], rank_correlation, len(daily)
-    )
-    if fear.any() and greed.any():
-        results["fear_minus_greed_median_bps"] = median_gap(0)
-        results["fear_minus_greed_p"] = _circular_shift_p(median_gap(0), median_gap, len(daily))
+    for name, left, right in [
+        ("median_trader", value, median_trader),
+        ("median_trader_given_btc", _without(value, btc), _without(median_trader, btc)),
+        ("pooled", value, stats.rankdata(daily["net_bps"])),
+    ]:
+        results[f"{name}_spearman"], results[f"{name}_p"] = _shift_correlation(left, right)
 
     # Same trader, fear days versus greed days: controls for who happened to be active when.
-    sided = fills.assign(
-        side=np.select([fills["regime"].isin(FEAR), fills["regime"].isin(GREED)], ["fear", "greed"],
-                       default="neutral")
+    sided = orders.assign(
+        side=np.select(
+            [orders["regime"].isin(FEAR), orders["regime"].isin(GREED)],
+            ["fear", "greed"],
+            default="neutral",
+        )
     )
     per_account = sided.groupby(["account", "side"]).agg(
         pnl=("net_pnl", "sum"), volume=("size_usd", "sum"), days=("date", "nunique")
@@ -124,14 +145,14 @@ def sentiment_tests(fills: pd.DataFrame, min_days_per_side: int = 5) -> dict[str
         results["paired_median_gap_bps"] = float(gap.median())
         results["paired_wilcoxon_p"] = float(stats.wilcoxon(gap).pvalue)
 
-    naive = stats.spearmanr(fills["value"], fills["closed_pnl"])
-    results["naive_fill_spearman"] = float(naive.statistic)
-    results["naive_fill_p"] = float(naive.pvalue)
+    naive = stats.spearmanr(orders["value"], orders["closed_pnl"])
+    results["naive_order_spearman"] = float(naive.statistic)
+    results["naive_order_p"] = float(naive.pvalue)
     return results
 
 
-def account_concentration(fills: pd.DataFrame) -> pd.DataFrame:
+def account_concentration(orders: pd.DataFrame) -> pd.DataFrame:
     """Net PnL per account, largest first, with the running share of the total."""
-    table = fills.groupby("account")["net_pnl"].sum().sort_values(ascending=False).to_frame()
+    table = orders.groupby("account")["net_pnl"].sum().sort_values(ascending=False).to_frame()
     table["cumulative"] = table["net_pnl"].cumsum()
     return table.reset_index()

@@ -1,7 +1,3 @@
-# Raw data is large and not ours to redistribute; see data/README.md
-data/raw/*
-!data/raw/.gitkeep
-
 # Output of `--synthetic` runs must never be mistaken for results
 results/synthetic/
 

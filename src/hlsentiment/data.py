@@ -1,4 +1,4 @@
-"""Load, validate and join the two raw datasets."""
+"""Load, validate and join the collected data files."""
 
 from __future__ import annotations
 
@@ -9,22 +9,13 @@ import pandas as pd
 
 REGIMES = ["Extreme Fear", "Fear", "Neutral", "Greed", "Extreme Greed"]
 
-TRADE_COLUMNS = {
-    "Account": "account",
-    "Coin": "coin",
-    "Execution Price": "price",
-    "Size USD": "size_usd",
-    "Direction": "direction",
-    "Closed PnL": "closed_pnl",
-    "Fee": "fee",
-    "Timestamp IST": "timestamp_ist",
-}
-NUMERIC_COLUMNS = ["price", "size_usd", "closed_pnl", "fee"]
+ORDER_COLUMNS = [
+    "account", "timestamp", "coin", "direction", "size_usd", "closed_pnl", "fee",
+]
+NUMERIC_COLUMNS = ["size_usd", "closed_pnl", "fee"]
 
-# These fills only add exposure, so their closed PnL is always zero. Counting them as
-# "not profitable" is what drags a naive win rate towards 40%.
-OPENING_DIRECTIONS = {"Open Long", "Open Short", "Buy"}
-NON_TRADES = {"Spot Dust Conversion"}
+# These orders only add exposure, so they realise no PnL and can be neither a win nor a loss.
+OPENING_DIRECTIONS = {"Open Long", "Open Short"}
 
 
 class DataError(ValueError):
@@ -34,7 +25,7 @@ class DataError(ValueError):
 def _read(path: str | Path, required: list[str]) -> pd.DataFrame:
     path = Path(path)
     if not path.is_file():
-        raise DataError(f"{path} not found. See data/README.md for the expected files.")
+        raise DataError(f"{path} not found. See data/README.md for how to collect the data.")
     frame = pd.read_csv(path)
     missing = [column for column in required if column not in frame.columns]
     if missing:
@@ -42,30 +33,24 @@ def _read(path: str | Path, required: list[str]) -> pd.DataFrame:
     return frame
 
 
-def load_trades(path: str | Path) -> tuple[pd.DataFrame, dict[str, int]]:
-    """Return clean fills with UTC timestamps, plus a count of every row dropped and why."""
-    raw = _read(path, list(TRADE_COLUMNS))
-    quality = {"raw_rows": len(raw), "exact_duplicates_kept": int(raw.duplicated().sum())}
-    trades = raw[list(TRADE_COLUMNS)].rename(columns=TRADE_COLUMNS)
-
+def load_orders(path: str | Path) -> tuple[pd.DataFrame, dict[str, int]]:
+    """Return clean orders in time order, plus a count of every row dropped and why."""
+    orders = _read(path, ORDER_COLUMNS)[ORDER_COLUMNS]
+    quality = {"raw_rows": len(orders)}
     for column in NUMERIC_COLUMNS:
-        trades[column] = pd.to_numeric(trades[column], errors="coerce")
-    local = pd.to_datetime(trades["timestamp_ist"], format="%d-%m-%Y %H:%M", errors="coerce")
-    trades["timestamp"] = local.dt.tz_localize("Asia/Kolkata").dt.tz_convert("UTC")
-    trades["date"] = trades["timestamp"].dt.tz_localize(None).dt.normalize()
+        orders[column] = pd.to_numeric(orders[column], errors="coerce")
+    orders["timestamp"] = pd.to_datetime(
+        orders["timestamp"], format="%Y-%m-%dT%H:%M:%SZ", errors="coerce", utc=True
+    )
+    orders["date"] = orders["timestamp"].dt.tz_localize(None).dt.normalize()
 
-    unusable = trades[[*NUMERIC_COLUMNS, "timestamp", "account"]].isna().any(axis=1)
-    non_trade = trades["direction"].isin(NON_TRADES) & ~unusable
-    empty = (trades["size_usd"] <= 0) & ~unusable & ~non_trade
-    quality |= {
-        "dropped_unparseable": int(unusable.sum()),
-        "dropped_dust_conversions": int(non_trade.sum()),
-        "dropped_zero_size": int(empty.sum()),
-    }
-    trades = trades[~(unusable | non_trade | empty)].drop(columns="timestamp_ist")
-    if trades.empty:
+    unusable = orders[ORDER_COLUMNS].isna().any(axis=1)
+    empty = (orders["size_usd"] <= 0) & ~unusable
+    quality |= {"dropped_unparseable": int(unusable.sum()), "dropped_zero_size": int(empty.sum())}
+    orders = orders[~(unusable | empty)]
+    if orders.empty:
         raise DataError(f"{path} has no usable rows after cleaning.")
-    return trades.sort_values("timestamp", kind="stable").reset_index(drop=True), quality
+    return orders.sort_values("timestamp", kind="stable").reset_index(drop=True), quality
 
 
 def load_sentiment(path: str | Path) -> pd.DataFrame:
@@ -89,27 +74,43 @@ def load_sentiment(path: str | Path) -> pd.DataFrame:
     return sentiment.sort_values("date").reset_index(drop=True)
 
 
+def load_market(path: str | Path) -> pd.DataFrame:
+    """Return daily close, funding rate and return, indexed by consecutive UTC days."""
+    raw = _read(path, ["date", "close", "funding_rate"])
+    market = raw.assign(date=pd.to_datetime(raw["date"], format="%Y-%m-%d")).set_index("date")
+    market = market[["close", "funding_rate"]].astype(float).sort_index()
+    if market.isna().any(axis=None) or (market["close"] <= 0).any():
+        raise DataError(f"{path} has missing or non-positive prices.")
+    if (market.index.to_series().diff().dropna() != pd.Timedelta(days=1)).any():
+        raise DataError(f"{path} must have exactly one row for every day.")
+    market["btc_return"] = market["close"].pct_change()
+    return market
+
+
 def _session(hour: pd.Series) -> pd.Categorical:
     labels = ["Asia (00-08)", "Europe (08-13)", "US (13-21)", "Late (21-24)"]
     return pd.cut(hour, [0, 8, 13, 21, 24], right=False, labels=labels)
 
 
 def build_dataset(
-    trades: pd.DataFrame, sentiment: pd.DataFrame, large_account_usd: float = 10_000
+    orders: pd.DataFrame, sentiment: pd.DataFrame, market: pd.DataFrame,
+    large_account_usd: float = 10_000,
 ) -> pd.DataFrame:
-    """Attach the same-UTC-day sentiment reading and derived features to every fill."""
-    fills = trades.merge(sentiment, on="date", how="inner", validate="many_to_one")
-    if fills.empty:
-        raise DataError("The trade and sentiment files have no dates in common.")
-    fills["is_close"] = ~fills["direction"].isin(OPENING_DIRECTIONS)
-    fills["is_win"] = fills["is_close"] & (fills["closed_pnl"] > 0)
-    fills["net_pnl"] = fills["closed_pnl"] - fills["fee"]
-    fills["session"] = _session(fills["timestamp"].dt.hour)
-    fills["size_tier"] = pd.cut(
-        fills["size_usd"], [0, 1_000, 10_000, np.inf], labels=["<$1k", "$1k-$10k", ">$10k"]
+    """Attach the same UTC day's sentiment and BTC return, and derived features, to each order."""
+    merged = orders.merge(sentiment, on="date", how="inner", validate="many_to_one").merge(
+        market["btc_return"].dropna(), on="date", how="inner", validate="many_to_one"
     )
-    mean_fill = fills.groupby("account")["size_usd"].transform("mean")
-    fills["account_type"] = pd.Categorical(
-        np.where(mean_fill > large_account_usd, "Large", "Small"), ["Small", "Large"]
+    if merged.empty:
+        raise DataError("The order, sentiment and market files have no dates in common.")
+    merged["is_close"] = ~merged["direction"].isin(OPENING_DIRECTIONS)
+    merged["is_win"] = merged["is_close"] & (merged["closed_pnl"] > 0)
+    merged["net_pnl"] = merged["closed_pnl"] - merged["fee"]
+    merged["session"] = _session(merged["timestamp"].dt.hour)
+    merged["size_tier"] = pd.cut(
+        merged["size_usd"], [0, 1_000, 10_000, np.inf], labels=["<$1k", "$1k-$10k", ">$10k"]
     )
-    return fills
+    mean_order = merged.groupby("account")["size_usd"].transform("mean")
+    merged["account_type"] = pd.Categorical(
+        np.where(mean_order > large_account_usd, "Large", "Small"), ["Small", "Large"]
+    )
+    return merged

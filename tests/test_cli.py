@@ -12,5 +12,5 @@ def test_synthetic_run_writes_labelled_outputs(tmp_path):
 
 
 def test_missing_data_fails_cleanly(tmp_path, capsys):
-    assert main(["--trades", str(tmp_path / "x.csv"), "--out", str(tmp_path)]) == 1
+    assert main(["--data", str(tmp_path), "--out", str(tmp_path)]) == 1
     assert "data/README.md" in capsys.readouterr().err
