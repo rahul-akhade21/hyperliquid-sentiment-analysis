@@ -20,6 +20,7 @@ def test_planted_effect_is_found(tmp_path):
     for name in ("median_trader", "median_trader_given_btc", "pooled"):
         assert results[f"{name}_spearman"] < -0.3
         assert results[f"{name}_p"] < 0.05
+    assert results["paired_shift_p"] < 0.05
     assert results["accounts_better_in_fear"] > results["paired_accounts"] / 2
 
 
@@ -78,3 +79,10 @@ def test_intervals_contain_the_estimate(tmp_path):
     intervals = regime_intervals(daily_performance(make_orders(tmp_path)))
     assert ((intervals["low"] <= intervals["net_bps"])
             & (intervals["net_bps"] <= intervals["high"])).all()
+
+
+def test_a_rarely_seen_regime_gets_no_interval(tmp_path):
+    daily = daily_performance(make_orders(tmp_path))
+    rare = daily[daily["regime"] == "Greed"].head(3)
+    intervals = regime_intervals(pd.concat([daily[daily["regime"] == "Fear"], rare]))
+    assert intervals["low"].isna().to_dict() == {"Fear": False, "Greed": True}

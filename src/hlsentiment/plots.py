@@ -40,7 +40,7 @@ def regime_performance(intervals: pd.DataFrame, by_regime: pd.DataFrame) -> Figu
     """Return on volume with intervals, beside the win rate of closing orders."""
     with plt.rc_context(STYLE):
         fig, (left, right) = plt.subplots(1, 2, figsize=(12, 4.6), layout="constrained")
-        shown = intervals.reindex(REGIMES).dropna()
+        shown = intervals.reindex(REGIMES).dropna(subset="low")
         x = np.arange(len(shown))
         errors = np.abs(shown[["low", "high"]].to_numpy().T - shown["net_bps"].to_numpy())
         left.errorbar(x, shown["net_bps"], yerr=errors, fmt="o", ms=9, lw=2, color=BLUE)
@@ -51,7 +51,7 @@ def regime_performance(intervals: pd.DataFrame, by_regime: pd.DataFrame) -> Figu
         left.set_title("Return on volume, with 95% interval")
         left.grid(axis="y")
 
-        rates = 100 * by_regime["win_rate"].reindex(REGIMES).dropna()
+        rates = 100 * by_regime["win_rate"].reindex(shown.index)
         bars = right.bar(rates.index, rates, width=0.45, color=BLUE)
         right.bar_label(bars, fmt="%.0f%%", padding=3, color=INK)
         right.set_ylim(0, 100)
@@ -79,13 +79,15 @@ def daily_scatter(daily: pd.DataFrame, rho: float, p_value: float) -> Figure:
         return fig
 
 
-def segment_heatmaps(orders: pd.DataFrame) -> Figure:
-    """Return on volume by regime within each segment."""
+def segment_heatmaps(orders: pd.DataFrame, min_days: int = 10) -> Figure:
+    """Return on volume by regime within each segment, for regimes seen on enough days."""
+    days = orders.groupby("regime", observed=True)["date"].nunique()
+    regimes = [regime for regime in REGIMES if days.get(regime, 0) >= min_days]
     segments = {
         "session": "Session (UTC hours)", "size_tier": "Order size", "account_type": "Account type",
     }
     tables = {
-        title: summarise(orders, [column, "regime"])["net_bps"].unstack().reindex(columns=REGIMES)
+        title: summarise(orders, [column, "regime"])["net_bps"].unstack().reindex(columns=regimes)
         for column, title in segments.items()
     }
     values = np.concatenate([table.to_numpy(float).ravel() for table in tables.values()])
@@ -101,7 +103,7 @@ def segment_heatmaps(orders: pd.DataFrame) -> Figure:
                 aspect="auto",
             )
             ax.set_yticks(range(len(table)), table.index)
-            ax.set_xticks(range(len(REGIMES)), REGIMES)
+            ax.set_xticks(range(len(regimes)), regimes)
             ax.set_title(title)
             ax.spines[:].set_visible(False)
             for (row, column), value in np.ndenumerate(table.to_numpy(float)):

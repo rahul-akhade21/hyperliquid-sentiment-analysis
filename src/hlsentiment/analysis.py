@@ -58,9 +58,13 @@ def daily_performance(orders: pd.DataFrame) -> pd.DataFrame:
 
 
 def regime_intervals(
-    daily: pd.DataFrame, n_boot: int = 5_000, seed: int = 0, level: float = 0.95
+    daily: pd.DataFrame, n_boot: int = 5_000, seed: int = 0, level: float = 0.95,
+    min_days: int = 10,
 ) -> pd.DataFrame:
-    """Bootstrap interval for each regime's return on volume, resampling whole days."""
+    """Bootstrap interval for each regime's return on volume, resampling whole days.
+
+    Regimes seen on fewer than `min_days` days get no interval.
+    """
     rng = np.random.default_rng(seed)
     tail = 100 * (1 - level) / 2
     rows = {}
@@ -69,6 +73,8 @@ def regime_intervals(
         picks = rng.integers(0, len(group), size=(n_boot, len(group)))
         draws = 1e4 * pnl[picks].sum(axis=1) / volume[picks].sum(axis=1)
         low, high = np.percentile(draws, [tail, 100 - tail])
+        if len(group) < min_days:
+            low = high = np.nan
         rows[regime] = {
             "net_bps": 1e4 * pnl.sum() / volume.sum(),
             "low": low,
@@ -103,6 +109,43 @@ def _shift_correlation(value: np.ndarray, outcome: np.ndarray) -> tuple[float, f
     return observed, _circular_shift_p(observed, correlation, len(value))
 
 
+def _paired_test(orders: pd.DataFrame, daily: pd.DataFrame, min_days: int) -> dict[str, float]:
+    """Compare each account's fear days with its own greed days.
+
+    This controls for who happened to be active when. The Wilcoxon p-value assumes accounts are
+    independent, but they all share the same few fearful and greedy spells, so it is too small.
+    The shift p-value keeps that shared calendar.
+    """
+    pnl, volume = (
+        orders.pivot_table(index="date", columns="account", values=column, aggfunc="sum")
+        .reindex(daily.index).fillna(0).to_numpy()
+        for column in ("net_pnl", "size_usd")
+    )
+    fear, greed = (daily["regime"].isin(side).to_numpy() for side in (FEAR, GREED))
+
+    def gaps(shift: int) -> np.ndarray:
+        returns, enough = [], []
+        for side in (fear, greed):
+            days = np.roll(side, shift)
+            enough.append((volume[days] > 0).sum(axis=0) >= min_days)
+            with np.errstate(invalid="ignore"):
+                returns.append(1e4 * pnl[days].sum(axis=0) / volume[days].sum(axis=0))
+        return (returns[0] - returns[1])[enough[0] & enough[1]]
+
+    def median_gap(shift: int) -> float:
+        gap = gaps(shift)
+        return float(np.median(gap)) if len(gap) else np.nan
+
+    observed = gaps(0)
+    results: dict[str, float] = {"paired_accounts": len(observed)}
+    if len(observed) >= 6:
+        results["accounts_better_in_fear"] = int((observed > 0).sum())
+        results["paired_median_gap_bps"] = median_gap(0)
+        results["paired_shift_p"] = _circular_shift_p(median_gap(0), median_gap, len(daily))
+        results["paired_wilcoxon_p"] = float(stats.wilcoxon(observed).pvalue)
+    return results
+
+
 def sentiment_tests(orders: pd.DataFrame, min_days_per_side: int = 5) -> dict[str, float]:
     """Test the link between sentiment and performance per day and per account.
 
@@ -124,26 +167,7 @@ def sentiment_tests(orders: pd.DataFrame, min_days_per_side: int = 5) -> dict[st
     ]:
         results[f"{name}_spearman"], results[f"{name}_p"] = _shift_correlation(left, right)
 
-    # Same trader, fear days versus greed days: controls for who happened to be active when.
-    sided = orders.assign(
-        side=np.select(
-            [orders["regime"].isin(FEAR), orders["regime"].isin(GREED)],
-            ["fear", "greed"],
-            default="neutral",
-        )
-    )
-    per_account = sided.groupby(["account", "side"]).agg(
-        pnl=("net_pnl", "sum"), volume=("size_usd", "sum"), days=("date", "nunique")
-    )
-    per_account = per_account[per_account["days"] >= min_days_per_side]
-    paired = (1e4 * per_account["pnl"] / per_account["volume"]).unstack()
-    paired = paired.reindex(columns=["fear", "greed"]).dropna()
-    results["paired_accounts"] = len(paired)
-    if len(paired) >= 6:
-        gap = paired["fear"] - paired["greed"]
-        results["accounts_better_in_fear"] = int((gap > 0).sum())
-        results["paired_median_gap_bps"] = float(gap.median())
-        results["paired_wilcoxon_p"] = float(stats.wilcoxon(gap).pvalue)
+    results |= _paired_test(orders, daily, min_days_per_side)
 
     naive = stats.spearmanr(orders["value"], orders["closed_pnl"])
     results["naive_order_spearman"] = float(naive.statistic)
