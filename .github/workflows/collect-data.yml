@@ -1,0 +1,14 @@
+name: Collect data
+on:
+  push:
+    branches: ["claude/**"]
+    paths: [scripts/probe.py]
+permissions:
+  contents: read
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 scripts/probe.py
